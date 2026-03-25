@@ -1,0 +1,59 @@
+name: GIE Conformance Test
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches:
+      - run-gie-conformance
+
+jobs:
+  gie-conformance:
+    name: Gateway API Inference Extension Conformance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          cache: false
+          go-version-file: go.mod
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+            ~/go/pkg/mod
+            ~/go/bin
+          key: gie-conformance-${{ hashFiles('**/go.mod', '**/go.sum', '**/Makefile') }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Build e2e images
+        run: make build-e2e
+      - name: Run GIE conformance tests
+        run: |
+          go test -v -timeout 30m ./tests/e2e-inference-extension/... \
+            -run TestGatewayAPIInferenceExtension 2>&1 | tee conformance-output.log
+        env:
+          EG_VERSION: v1.6.0
+          TEST_KEEP_CLUSTER: "true"
+      - name: Collect kind logs
+        if: always()
+        run: |
+          kind export logs ./kind-logs --name envoy-ai-gateway 2>/dev/null || true
+      - name: Upload conformance report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gie-conformance-report
+          path: |
+            tests/e2e-inference-extension/inference-extension-conformance-test-report.yaml
+            conformance-output.log
+          if-no-files-found: warn
+      - name: Upload kind logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kind-logs
+          path: ./kind-logs/
+          if-no-files-found: warn
+      - name: Cleanup
+        if: always()
+        run: kind delete cluster --name envoy-ai-gateway 2>/dev/null || true
